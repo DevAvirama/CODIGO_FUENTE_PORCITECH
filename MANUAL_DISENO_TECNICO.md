@@ -351,7 +351,7 @@ erDiagram
 | `corral_id` | `UUID` | Sí | FK | Corral actual. | `REFERENCES corrales(id) ON DELETE SET NULL` |
 | `id_padre` | `UUID` | Sí | FK | Padre genético. | `REFERENCES animales(id) ON DELETE SET NULL` |
 | `id_madre` | `UUID` | Sí | FK | Madre genética. | `chk_genealogia_distinta`: `id <> id_padre AND id <> id_madre` |
-| `peso_actual_kg` | `NUMERIC(6,2)` | Sí | - | Último peso consolidado (kg). | `DEFAULT 0.00 CHECK (peso_actual_kg >= 0)` |
+| `peso_actual_kg` | `NUMERIC(6,2)` | Sí | - | Peso del pesaje con mayor `tiempo` en `registro_pesos` (kg); `NULL` si se borran todos sus pesajes. | `DEFAULT 0.00 CHECK (peso_actual_kg >= 0)`. Lo recalcula la API en cada inserción o borrado de pesaje (Ola 2 · D4), con la fila del animal bloqueada (`SELECT … FOR UPDATE`). |
 | `foto_url` | `TEXT` | Sí | - | URL o referencia de fotografía. | - |
 | `id_local` | `UUID` | Sí | - | ID offline móvil. | Índice único parcial `uq_animales_id_local` |
 | `sync_status` | `estado_sincronizacion_enum`| No | - | Estado de réplica móvil. | `DEFAULT 'synced'` |
@@ -518,21 +518,42 @@ Registra `parto_id` (UNIQUE FK nullable), `hembra_id` (FK), `corral_destino_id` 
 ##### 17. Tabla: `registro_pesos` (HIPERTABLA) ([`init.sql#L361`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/ScriptsSQL/init.sql#L361))
 | Columna | Tipo de Dato | Nulo | PK/FK | Descripción | Restricciones / Reglas |
 | :--- | :--- | :---: | :---: | :--- | :--- |
-| `tiempo` | `TIMESTAMPTZ` | No | **PK (Compuesta)** | Marca temporal exacta del pesaje. | Columna de particionamiento cada **7 días** |
+| `tiempo` | `TIMESTAMPTZ` | No | **PK (Compuesta)** | Hora de la medición (en visión desde archivo, la de la captura en el dispositivo). | Columna de particionamiento cada **7 días**. Fechas sin zona se interpretan en `ZONA_HORARIA_GRANJA` (`America/Bogota`) |
 | `id_registro` | `UUID` | No | **PK (Compuesta)** | Identificador único del evento. | `DEFAULT uuid_generate_v4()` |
-| `id_cerdo` | `UUID` | No | **PK (Compuesta)** | Porcino evaluado. | `REFERENCES animales(id) ON DELETE CASCADE` |
-| `corral_id` | `UUID` | No | FK | Corral asociado. | `REFERENCES corrales(id) ON DELETE CASCADE` |
-| `peso_kg` | `DOUBLE PRECISION` | No | - | Peso estimado o medido (kg). | `CHECK (peso_kg > 0)` |
-| `metodo` | `metodo_pesaje_enum`| No | - | Origen de medición. | `'manual'`, `'vision_ai'`, `'ia_vision'`, `'bascula_digital'` |
+| `id_cerdo` | `UUID` | No | **PK (Compuesta)** | Porcino evaluado. | `REFERENCES animales(id) ON DELETE CASCADE`. La API exige animal activo (no `vendido`/`muerto`/`descarte`) |
+| `corral_id` | `UUID` | No | FK | Corral del animal en el momento del pesaje. | `REFERENCES corrales(id) ON DELETE CASCADE`. Lo fija el servidor con `animales.corral_id`; el enviado por el cliente solo cuenta si el animal no tiene corral |
+| `peso_kg` | `DOUBLE PRECISION` | No | - | Peso estimado o medido (kg). | `CHECK (peso_kg > 0)`; la API admite `PESO_MIN_KG`–`PESO_MAX_KG` (0,5–500 kg) |
+| `metodo` | `metodo_pesaje_enum`| No | - | Origen de medición. | `'manual'`, `'vision_ai'`, `'bascula_digital'`. `'ia_vision'` sigue en el enum pero ya no se escribe (se migró a `'vision_ai'`; se retira en la Ola 5) |
 | `confianza_ia` | `DOUBLE PRECISION` | Sí | - | Score de confianza YOLO. | `0.0` a `1.0` |
 | `area_cm2` / `largo_cm` / `ancho_cm` | `DOUBLE PRECISION` | Sí | - | Métricas geométricas extraídas en cm. | Calculadas tras calibración ArUco |
-| `bbox` | `JSONB` | Sí | - | Metadatos (`x1,y1,x2,y2`, `algoritmo_peso`, `angulo_vista`, `metodo_calibracion`, `aruco_id`, `ancho_toracico_cm`). | JSON estructurado |
-| `foto_evidencia_url`| `TEXT` | Sí | - | Referencia de imagen capturada. | - |
-| `id_local` | `UUID` | Sí | - | ID offline móvil. | Protegido en API con `pg_advisory_xact_lock` |
+| `bbox` | `JSONB` | Sí | - | Recuadro y metadatos de la inferencia (`x1,y1,x2,y2`, `algoritmo_peso`, `angulo_vista`, `metodo_calibracion`, `aruco_id`, `ancho_toracico_cm`). | JSON estructurado |
+| `foto_evidencia_url`| `TEXT` | Sí | - | Referencia de imagen capturada. | Aún no se llena (decisión H: CV13) |
+| `id_local` | `UUID` | Sí | - | UUID v4 del cliente para idempotencia. | Unicidad global en `registro_pesos_idempotencia` + `pg_advisory_xact_lock` |
+| `metodo_calibracion` | `TEXT` | Sí | - | Origen de la escala cm/px (`aruco_en_vivo`, `aruco_guardado`, `manual_parametro`, `adaptativo_movil`, `fabrica_cenital`). | Ola 2 · D2. Lleno en todo `vision_ai` nuevo |
+| `algoritmo_peso` | `TEXT` | Sí | - | `xgboost` o `alomorfico_huxley`. | Ola 2 · D2 |
+| `fuente_captura` | `TEXT` | Sí | - | `dahua_en_vivo`, `camara_rtsp`, `web_upload`, `movil_n1` (`manual` reservado). | Ola 2 · D2. `TEXT` validado en la API, no enum (cambiará en las Olas 3 y 6) |
+| `angulo_vista` | `TEXT` | Sí | - | `cenital`, `oblicuo` o `lateral`. | Ola 2 · D2 |
+| `inclinacion_deg` | `DOUBLE PRECISION` | Sí | - | Inclinación del dispositivo (IMU). | Ola 2 · D2. API: [0, 90] |
+| `incertidumbre_kg` | `DOUBLE PRECISION` | Sí | - | Incertidumbre del peso estimado. | Ola 2 · D2. `NULL` hasta E4 |
+| `version_modelo` | `TEXT` | Sí | - | Huella de los pesos usados: `yolo-<sha8>+xgb-<sha8>` o `yolo-<sha8>+huxley`. | Ola 2 · D2. Calculada al arrancar la API |
+| `id_pesaje_bascula` | `UUID` | Sí | - | Pesaje `manual`/`bascula_digital` del mismo animal al que se enlaza la foto. | Ola 2 · D2. Sin FK (la PK de la hipertabla es compuesta): la API valida; índice parcial `idx_registro_pesos_pesaje_bascula` |
+| `metadatos_captura` | `JSONB` | Sí | - | Datos del dispositivo (`focal_mm`, `focal_35mm_eq`, `ancho_px`, `alto_px`, `modelo`…). | Ola 2 · D2. Objeto JSON plano ≤ 4 KB |
+
+Las columnas de D2 se agregan con `ALTER TABLE … ADD COLUMN IF NOT EXISTS`, nulables y sin `DEFAULT` (cambio solo de metadatos: no reescribe *chunks*). Los pesajes anteriores a la Ola 2 las tienen en `NULL`.
+
+##### 17-b. Tabla: `registro_pesos_idempotencia` ([`init.sql` §4.19](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/ScriptsSQL/init.sql))
+| Columna | Tipo de Dato | Nulo | PK/FK | Descripción | Restricciones / Reglas |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `id_local` | `UUID` | No | PK | UUID del cliente. | Unicidad global de los pesajes por `id_local` |
+| `id_registro` / `tiempo` / `id_cerdo` | `UUID` / `TIMESTAMPTZ` / `UUID` | No | - | Clave del pesaje en `registro_pesos`. | Sin FK (PK compuesta de la hipertabla) |
+| `anulado_en` | `TIMESTAMPTZ` | Sí | - | Fecha en que se borró el pesaje. | Un reintento con un `id_local` anulado recibe `404 pesaje_anulado` |
+| `created_at` | `TIMESTAMPTZ` | No | - | Alta del registro. | `DEFAULT clock_timestamp()` |
+
+Tabla normal (no hipertabla). Se crea y se rellena desde `registro_pesos` **solo si no existe**; si había `id_local` repetidos conserva el pesaje más antiguo y emite un `NOTICE`.
 
 > [!IMPORTANT]
 > **Idempotencia Offline-First y Chunks en TimescaleDB:**
-> Para proteger las tablas operativas contra reintentos concurrentes de la cola FIFO móvil, [`init.sql#L618-L636`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/ScriptsSQL/init.sql#L618-L636) crea índices únicos parciales `uq_<table>_id_local` sobre `(id_local) WHERE id_local IS NOT NULL AND deleted_at IS NULL` en 7 tablas operativas. Como `registro_pesos` es hipertabla TimescaleDB (donde cualquier índice único requiere incluir `tiempo`), su idempotencia atómica se garantiza mediante `pg_advisory_xact_lock` en [`idempotency.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/idempotency.py).
+> Para proteger las tablas operativas contra reintentos concurrentes de la cola FIFO móvil, [`init.sql#L618-L636`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/ScriptsSQL/init.sql#L618-L636) crea índices únicos parciales `uq_<table>_id_local` sobre `(id_local) WHERE id_local IS NOT NULL AND deleted_at IS NULL` en 7 tablas operativas. Como `registro_pesos` es hipertabla TimescaleDB (donde cualquier índice único requiere incluir `tiempo`, y un índice `(id_local, tiempo)` no protege si cada reintento llega con otra hora), su idempotencia usa dos barreras: `pg_advisory_xact_lock` en [`idempotency.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/idempotency.py) y la PK de `registro_pesos_idempotencia` (Ola 2 · D1). Si `id_local` ya existe —incluso si llegó por otro endpoint— la API devuelve el pesaje guardado con `reintento: true` en lugar de crear otro.
 
 ---
 
@@ -597,6 +618,8 @@ YOLO_WEIGHTS_PATH=weights/best.pt
 XGBOOST_WEIGHTS_PATH=weights/modelo_peso_xgboost.json
 CAMERA_CALIBRATION_PATH=weights/calibracion_camara.json
 ARUCO_MARKER_SIZE_CM=10.0
+# Ola 2 · D5: zona IANA con que se interpretan las fechas de pesaje sin zona horaria.
+ZONA_HORARIA_GRANJA=America/Bogota
 
 # --- 5. CÁMARA INDUSTRIAL DAHUA TPC-BF (RTSP STREAMING) ---
 DAHUA_CAMERA_IP=192.168.1.108
@@ -672,11 +695,15 @@ flutter build apk --release --dart-define=API_BASE_URL=http://<IP_SERVIDOR>:8000
 | **Animales** | `GET` | `/api/v1/animales/qr/{codigo_qr:path}`| Público / Todos | Búsqueda insensible a mayúsculas con normalización automática de URLs QR. |
 | **Pesajes** | `GET` | `/api/v1/pesajes/calibracion` | Todos | Estado de calibración ArUco y disponibilidad de modelos YOLO y XGBoost. |
 | **Pesajes** | `POST` | `/api/v1/pesajes/calibrar-aruco` | `operario`, `vet`, `admin` | Detecta marcador ArUco en foto y persiste `calibracion_camara.json`. |
-| **Pesajes** | `POST` | `/api/v1/pesajes/vision` | `operario`, `vet`, `admin` | Inferencia multivista (`angulo_vista`, `modo_movil`, EXIF) con XGBoost/Huxley. |
+| **Pesajes** | `GET` | `/api/v1/pesajes/limites` | Todos | Rango de peso aceptado y reglas de fecha del servidor (Ola 2 · D7). |
+| **Pesajes** | `POST` | `/api/v1/pesajes/vision` | `operario`, `vet`, `admin` | Inferencia multivista (`angulo_vista`, `modo_movil`, EXIF) con XGBoost/Huxley; con `persistir` e `id_cerdo` guarda el pesaje `vision_ai` (idempotente por `id_local`). |
 | **Pesajes** | `GET` | `/api/v1/pesajes/stream/live` | Todos | Stream MJPEG en vivo desde Dahua TPC-BF (Canal 1 Óptico / Canal 2 Térmico). |
 | **Pesajes** | `GET / POST` | `/api/v1/pesajes/stream/status` & `config` | Todos / Operación | Estado, métricas en tiempo real y actualización de configuración RTSP. |
 | **Pesajes** | `POST` | `/api/v1/pesajes/capturar-en-vivo` | `operario`, `vet`, `admin` | Congela fotograma del stream Dahua, infiere peso y guarda en TimescaleDB. |
+| **Pesajes** | `POST` | `/api/v1/pesajes/camara-rtsp` | `operario`, `vet`, `admin` | Captura un fotograma de la cámara configurada en el servidor (`DAHUA_RTSP_URL`) e infiere el peso. |
 | **Pesajes** | `POST` | `/api/v1/pesajes/manual` | `operario`, `vet`, `admin` | Registro manual o sincronización idempotente (`id_local`) en Hipertabla. |
+| **Pesajes** | `GET` | `/api/v1/pesajes/animal/{animal_id}` | Todos | Historial de pesajes de un animal (más reciente primero). |
+| **Pesajes** | `DELETE` | `/api/v1/pesajes/{id_registro}` | `vet`, `admin` | Anula un pesaje, marca su `id_local` como anulado y recalcula `peso_actual_kg`. |
 | **Pesajes** | `GET` | `/api/v1/pesajes/corral/{corral_id}/gmd` | Todos | Curva de Ganancia Media Diaria (GMD) por corral y período. |
 | **Inventario**| `GET / POST` | `/api/v1/inventario/items` | Todos / `vet`, `admin` | Catálogo con autogeneración de SKU y registro simultáneo de lote inicial. |
 | **Inventario**| `GET` | `/api/v1/inventario/lotes/alertas-vencimiento` | Todos | Alertas de lotes vencidos y próximos a vencer (HU30). |
@@ -689,6 +716,37 @@ flutter build apk --release --dart-define=API_BASE_URL=http://<IP_SERVIDOR>:8000
 | **Reproducción**| `GET / POST / PUT` | `/api/v1/reproduccion/servicios`, `partos`, `destetes` | `operario`, `vet`, `admin` | Ciclo reproductivo completo (Ley 114 días, máquina de estados materna). |
 | **Dashboard** | `GET` | `/api/v1/dashboard/kpis`, `recent-activity`, `alerts` | Todos | Indicadores gerenciales y alertas en tiempo real. |
 | **Reportes** | `GET` | `/api/v1/reportes/exportar` | Todos | Descarga oficial en `.xlsx` (`openpyxl`) o `.pdf` (`reportlab`) (HU39). |
+
+#### 4.1.1 Contrato de pesajes (Ola 2 · integridad de datos)
+
+**Reglas comunes a `/manual`, `/vision` (con `persistir` e `id_cerdo`), `/capturar-en-vivo` y `/camara-rtsp`:**
+
+| Regla | Comportamiento |
+| :--- | :--- |
+| Idempotencia (`id_local`, opcional) | Si ya existe, se devuelve el pesaje guardado con `reintento: true` sin repetir captura ni inferencia (aunque haya llegado por otro endpoint). Si se anuló → `404` `pesaje_anulado`. |
+| Animal | Debe existir (`404`) y estar activo: `vendido`, `muerto` o `descarte` → `422` `animal_inactivo` (en visión, antes de capturar o invocar YOLO). |
+| `corral_id` (opcional) | Se usa `animales.corral_id`; si el cliente envía otro, se ignora y se registra un aviso en el log. Solo si el animal no tiene corral se usa el enviado; sin ninguno → `422` `corral_requerido`. |
+| Rango de peso | `PESO_MIN_KG = 0.5` a `PESO_MAX_KG = 500.0` ([`limites_pesaje.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/limites_pesaje.py)); fuera de rango → `422` `peso_fuera_de_rango`. |
+| Fechas (`tiempo`, `tiempo_captura`) | ISO 8601 con zona (`Z` o `-05:00`). Sin zona se interpretan en `ZONA_HORARIA_GRANJA` y se registra un aviso. `tiempo_captura` más de 10 min en el futuro → `422` con `type: "tiempo_captura_futuro"`. Las cámaras fijas usan la hora del servidor. |
+| `peso_actual_kg` | Tras insertar o borrar: peso del pesaje con mayor `tiempo` (no el último en llegar); `null` si el animal se queda sin pesajes. |
+
+**`POST /pesajes/vision` (multipart) — campos añadidos en la Ola 2:** `id_local`, `tiempo_captura`, `fuente_captura` (`web_upload` | `movil_n1`; por omisión según `modo_movil`), `inclinacion_deg` [0, 90], `id_pesaje_bascula` (pesaje `manual`/`bascula_digital` del mismo animal, si no `422` `pesaje_bascula_invalido`) y `metadatos_captura` (objeto JSON plano ≤ 4 KB, si no `422` `metadatos_captura_invalidos`).
+
+**`PesajeVisionResponse` — campos añadidos:** `fuente_captura`, `escala_medida` (escala medida con ArUco en la captura o calibración ArUco de la cámara fija), `motivo_rechazo` (`null` hasta V2), `incertidumbre_kg` (`null` hasta E4), `version_modelo` y `reintento`. `peso_actual_kg` es el peso vigente del animal tras guardar.
+
+**`/capturar-en-vivo` y `/camara-rtsp` (JSON):** `id_cerdo` obligatorio; `corral_id` e `id_local` opcionales. `/camara-rtsp` ya no acepta `rtsp_url`.
+
+**`POST /pesajes/manual`:** `corral_id` y `tiempo` opcionales; `PesajeResponse.reintento` indica si se devolvió un pesaje existente.
+
+**`DELETE /pesajes/{id_registro}`:** `peso_actual_kg` puede ser `null`.
+
+**`GET /pesajes/limites`:**
+
+```json
+{"peso_min_kg": 0.5, "peso_max_kg": 500.0, "margen_futuro_captura_min": 10, "zona_horaria_granja": "America/Bogota"}
+```
+
+**Errores con código estable:** `{"detail": "<texto>", "codigo": "<identificador>"}` ([`errores.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/errores.py)). Códigos: `pesaje_anulado` (404), `animal_inactivo`, `corral_requerido`, `peso_fuera_de_rango`, `pesaje_bascula_invalido`, `fuente_captura_invalida`, `metadatos_captura_invalidos` (422). Los errores de validación de Pydantic conservan el formato estándar de FastAPI (`detail` como lista con `type`), p. ej. `tiempo_captura_futuro`.
 
 ---
 
@@ -733,10 +791,10 @@ sequenceDiagram
 | **`400 Bad Request`**| Violación de regla | Sobrecupo de corral, stock insuficiente, **uso de lote vencido (FEFO/ICA)** o token reset ya usado. |
 | **`401 Unauthorized`**| No autenticado | Token JWT ausente, expirado o inválido (en `ENVIRONMENT=production` no hay fallback anónimo). |
 | **`403 Forbidden`** | Sin autorización | Rol insuficiente para la operación solicitada. |
-| **`404 Not Found`** | No encontrado | Código QR o recurso inexistente. |
+| **`404 Not Found`** | No encontrado | Código QR o recurso inexistente; reintento de un pesaje anulado (`codigo: pesaje_anulado`). |
 | **`409 Conflict`** | Colisión de datos | Arete o código QR duplicado. |
 | **`413 Payload Large`**| Imagen muy grande | Fotografía cargada superior a 15 MB. |
-| **`422 Unprocessable`**| Fallo de validación | Payload Pydantic inválido o imagen donde no se detectó marcador ArUco / ejemplar porcino. |
+| **`422 Unprocessable`**| Fallo de validación | Payload Pydantic inválido, imagen donde no se detectó marcador ArUco / ejemplar porcino, o regla de pesaje con `codigo` (`animal_inactivo`, `corral_requerido`, `peso_fuera_de_rango`…; ver 4.1.1). |
 
 ---
 
@@ -841,7 +899,7 @@ docker exec -i porcitech-db pg_restore -U postgres -d porcitech_db -c /var/lib/p
 
 #### ADR-006: Idempotencia Atómica Offline-First (`pg_advisory_xact_lock` + Índices Únicos Parciales)
 * **Contexto:** Un patrón simple `SELECT -> INSERT` falla ante dos reintentos simultáneos desde la cola móvil, y la hipertabla `registro_pesos` no permite índices únicos sobre `id_local` sin incluir `tiempo`.
-* **Decisión:** Implementar doble barrera: candado transaccional atómico `pg_advisory_xact_lock(hashtextextended(...))` en [`idempotency.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/idempotency.py) para serializar peticiones por `id_local`, más índices únicos parciales `uq_<table>_id_local` en las 7 tablas operativas estándar.
+* **Decisión:** Implementar doble barrera: candado transaccional atómico `pg_advisory_xact_lock(hashtextextended(...))` en [`idempotency.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/idempotency.py) para serializar peticiones por `id_local`, más índices únicos parciales `uq_<table>_id_local` en las 7 tablas operativas estándar. En `registro_pesos` (Ola 2 · D1) la segunda barrera es la tabla normal `registro_pesos_idempotencia` (PK `id_local`, marca `anulado_en`), que además evita recorrer todos los *chunks* para buscar un `id_local`.
 
 ---
 
