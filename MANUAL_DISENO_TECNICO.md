@@ -351,7 +351,7 @@ erDiagram
 | `corral_id` | `UUID` | Sí | FK | Corral actual. | `REFERENCES corrales(id) ON DELETE SET NULL` |
 | `id_padre` | `UUID` | Sí | FK | Padre genético. | `REFERENCES animales(id) ON DELETE SET NULL` |
 | `id_madre` | `UUID` | Sí | FK | Madre genética. | `chk_genealogia_distinta`: `id <> id_padre AND id <> id_madre` |
-| `peso_actual_kg` | `NUMERIC(6,2)` | Sí | - | Peso del pesaje con mayor `tiempo` en `registro_pesos` (kg); `NULL` si se borran todos sus pesajes. | `DEFAULT 0.00 CHECK (peso_actual_kg >= 0)`. Lo recalcula la API en cada inserción o borrado de pesaje (Ola 2 · D4), con la fila del animal bloqueada (`SELECT … FOR UPDATE`). |
+| `peso_actual_kg` | `NUMERIC(6,2)` | Sí | - | Peso del pesaje principal con mayor `tiempo` (kg). `NULL` si no hay pesajes con `id_pesaje_bascula IS NULL`. | `DEFAULT 0.00 CHECK (peso_actual_kg >= 0)`. Lo recalcula la API en cada inserción o borrado de pesaje (Ola 2 · D4), con la fila del animal bloqueada (`SELECT … FOR UPDATE`). |
 | `foto_url` | `TEXT` | Sí | - | URL o referencia de fotografía. | - |
 | `id_local` | `UUID` | Sí | - | ID offline móvil. | Índice único parcial `uq_animales_id_local` |
 | `sync_status` | `estado_sincronizacion_enum`| No | - | Estado de réplica móvil. | `DEFAULT 'synced'` |
@@ -518,25 +518,25 @@ Registra `parto_id` (UNIQUE FK nullable), `hembra_id` (FK), `corral_destino_id` 
 ##### 17. Tabla: `registro_pesos` (HIPERTABLA) ([`init.sql#L361`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/ScriptsSQL/init.sql#L361))
 | Columna | Tipo de Dato | Nulo | PK/FK | Descripción | Restricciones / Reglas |
 | :--- | :--- | :---: | :---: | :--- | :--- |
-| `tiempo` | `TIMESTAMPTZ` | No | **PK (Compuesta)** | Hora de la medición (en visión desde archivo, la de la captura en el dispositivo). | Columna de particionamiento cada **7 días**. Fechas sin zona se interpretan en `ZONA_HORARIA_GRANJA` (`America/Bogota`) |
+| `tiempo` | `TIMESTAMPTZ` | No | **PK (Compuesta)** | Hora de la medición (en visión desde archivo, la de la captura en el dispositivo). | Columna de particionamiento cada **7 días**. `tiempo` y `tiempo_captura` requieren zona horaria en la API |
 | `id_registro` | `UUID` | No | **PK (Compuesta)** | Identificador único del evento. | `DEFAULT uuid_generate_v4()` |
 | `id_cerdo` | `UUID` | No | **PK (Compuesta)** | Porcino evaluado. | `REFERENCES animales(id) ON DELETE CASCADE`. La API exige animal activo (no `vendido`/`muerto`/`descarte`) |
 | `corral_id` | `UUID` | No | FK | Corral del animal en el momento del pesaje. | `REFERENCES corrales(id) ON DELETE CASCADE`. Lo fija el servidor con `animales.corral_id`; el enviado por el cliente solo cuenta si el animal no tiene corral |
 | `peso_kg` | `DOUBLE PRECISION` | No | - | Peso estimado o medido (kg). | `CHECK (peso_kg > 0)`; la API admite `PESO_MIN_KG`–`PESO_MAX_KG` (0,5–500 kg) |
-| `metodo` | `metodo_pesaje_enum`| No | - | Origen de medición. | `'manual'`, `'vision_ai'`, `'bascula_digital'`. `'ia_vision'` sigue en el enum pero ya no se escribe (se migró a `'vision_ai'`; se retira en la Ola 5) |
+| `metodo` | `metodo_pesaje_enum`| No | - | Origen de medición. | `'manual'`, `'vision_ai'`, `'bascula_digital'`. La Ola 5 convierte `'ia_vision'` a `'vision_ai'` y retira el valor del enum |
 | `confianza_ia` | `DOUBLE PRECISION` | Sí | - | Score de confianza YOLO. | `0.0` a `1.0` |
 | `area_cm2` / `largo_cm` / `ancho_cm` | `DOUBLE PRECISION` | Sí | - | Métricas geométricas extraídas en cm. | Calculadas tras calibración ArUco |
 | `bbox` | `JSONB` | Sí | - | Recuadro y metadatos de la inferencia (`x1,y1,x2,y2`, `algoritmo_peso`, `angulo_vista`, `metodo_calibracion`, `aruco_id`, `ancho_toracico_cm`). | JSON estructurado |
 | `foto_evidencia_url`| `TEXT` | Sí | - | Referencia de imagen capturada. | Aún no se llena (decisión H: CV13) |
 | `id_local` | `UUID` | Sí | - | UUID v4 del cliente para idempotencia. | Unicidad global en `registro_pesos_idempotencia` + `pg_advisory_xact_lock` |
-| `metodo_calibracion` | `TEXT` | Sí | - | Origen de la escala cm/px (`aruco_en_vivo`, `aruco_guardado`, `manual_parametro`, `adaptativo_movil`, `fabrica_cenital`). | Ola 2 · D2. Lleno en todo `vision_ai` nuevo |
+| `metodo_calibracion` | `TEXT` | Sí | - | Origen de la escala cm/px (`aruco_en_vivo`, `aruco_guardado`, `fabrica_cenital` si V2 está desactivada). | Un reintento o un registro histórico puede contener un método de olas anteriores |
 | `algoritmo_peso` | `TEXT` | Sí | - | `xgboost` o `alomorfico_huxley`. | Ola 2 · D2 |
 | `fuente_captura` | `TEXT` | Sí | - | `dahua_en_vivo`, `camara_rtsp`, `web_upload`, `movil_n1` (`manual` reservado). | Ola 2 · D2. `TEXT` validado en la API, no enum (cambiará en las Olas 3 y 6) |
 | `angulo_vista` | `TEXT` | Sí | - | `cenital`, `oblicuo` o `lateral`. | Ola 2 · D2 |
 | `inclinacion_deg` | `DOUBLE PRECISION` | Sí | - | Inclinación del dispositivo (IMU). | Ola 2 · D2. API: [0, 90] |
 | `incertidumbre_kg` | `DOUBLE PRECISION` | Sí | - | Incertidumbre del peso estimado. | Ola 2 · D2. `NULL` hasta E4 |
 | `version_modelo` | `TEXT` | Sí | - | Huella de los pesos usados: `yolo-<sha8>+xgb-<sha8>` o `yolo-<sha8>+huxley`. | Ola 2 · D2. Calculada al arrancar la API |
-| `id_pesaje_bascula` | `UUID` | Sí | - | Pesaje `manual`/`bascula_digital` del mismo animal al que se enlaza la foto. | Ola 2 · D2. Sin FK (la PK de la hipertabla es compuesta): la API valida; índice parcial `idx_registro_pesos_pesaje_bascula` |
+| `id_pesaje_bascula` | `UUID` | Sí | - | Pesaje `manual`/`bascula_digital` del mismo animal al que se enlaza la foto. | Ola 2 · D2. Sin FK (la PK de la hipertabla es compuesta): la API valida. Índice parcial `idx_registro_pesos_pesaje_bascula`. Si tiene valor, el registro se excluye del cálculo de `peso_actual_kg` |
 | `metadatos_captura` | `JSONB` | Sí | - | Datos del dispositivo (`focal_mm`, `focal_35mm_eq`, `ancho_px`, `alto_px`, `modelo`…). | Ola 2 · D2. Objeto JSON plano ≤ 4 KB |
 
 Las columnas de D2 se agregan con `ALTER TABLE … ADD COLUMN IF NOT EXISTS`, nulables y sin `DEFAULT` (cambio solo de metadatos: no reescribe *chunks*). Los pesajes anteriores a la Ola 2 las tienen en `NULL`.
@@ -620,11 +620,14 @@ CAMERA_CALIBRATION_PATH=weights/calibracion_camara.json
 ARUCO_MARKER_SIZE_CM=10.0
 # Ola 3 · V3: cámara fija dueña de la calibración guardada (las fotos subidas nunca la usan).
 CAMARA_FIJA_ID=dahua_principal
-# Ola 3 · V2: true = sin ArUco ni calibración aplicable no hay peso (escala_no_determinable). Ola 5.
-VISION_REQUIERE_ESCALA_MEDIDA=false
+# Ola 5 · V2: true exige ArUco en la escena o calibración aplicable de la cámara fija.
+VISION_REQUIERE_ESCALA_MEDIDA=true
+# Ola 5 · V11: persisten fotos subidas solo cuando se habilita el canal.
+WEB_PESAJE_FOTO_HABILITADO=false
+MOVIL_PESAJE_IA_PERSISTIR=false
 # Ola 3 · V7: XGBoost entrenado con datos sintéticos; apagado (el peso sale de Huxley).
 VISION_XGBOOST_HABILITADO=false
-# Ola 2 · D5: zona IANA con que se interpretan las fechas de pesaje sin zona horaria.
+# Zona IANA de la granja publicada en GET /api/v1/pesajes/limites.
 ZONA_HORARIA_GRANJA=America/Bogota
 
 # --- 5. CÁMARA INDUSTRIAL DAHUA TPC-BF (RTSP STREAMING) ---
@@ -723,7 +726,7 @@ flutter build apk --release --dart-define=API_BASE_URL=http://<IP_SERVIDOR>:8000
 | **Dashboard** | `GET` | `/api/v1/dashboard/kpis`, `recent-activity`, `alerts` | Todos | Indicadores gerenciales y alertas en tiempo real. |
 | **Reportes** | `GET` | `/api/v1/reportes/exportar` | Todos | Descarga oficial en `.xlsx` (`openpyxl`) o `.pdf` (`reportlab`) (HU39). |
 
-#### 4.1.1 Contrato de pesajes (Ola 2 · integridad de datos)
+#### 4.1.1 Contrato de pesajes e integridad de datos
 
 **Reglas comunes a `/manual`, `/vision` (con `persistir` e `id_cerdo`), `/capturar-en-vivo` y `/camara-rtsp`:**
 
@@ -733,33 +736,49 @@ flutter build apk --release --dart-define=API_BASE_URL=http://<IP_SERVIDOR>:8000
 | Animal | Debe existir (`404`) y estar activo: `vendido`, `muerto` o `descarte` → `422` `animal_inactivo` (en visión, antes de capturar o invocar YOLO). |
 | `corral_id` (opcional) | Se usa `animales.corral_id`; si el cliente envía otro, se ignora y se registra un aviso en el log. Solo si el animal no tiene corral se usa el enviado; sin ninguno → `422` `corral_requerido`. |
 | Rango de peso | `PESO_MIN_KG = 0.5` a `PESO_MAX_KG = 500.0` ([`limites_pesaje.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/limites_pesaje.py)); fuera de rango → `422` `peso_fuera_de_rango`. |
-| Fechas (`tiempo`, `tiempo_captura`) | ISO 8601 con zona (`Z` o `-05:00`). Sin zona se interpretan en `ZONA_HORARIA_GRANJA` y se registra un aviso. `tiempo_captura` más de 10 min en el futuro → `422` con `type: "tiempo_captura_futuro"`. Las cámaras fijas usan la hora del servidor. |
-| `peso_actual_kg` | Tras insertar o borrar: peso del pesaje con mayor `tiempo` (no el último en llegar); `null` si el animal se queda sin pesajes. |
+| Fechas (`tiempo`, `tiempo_captura`) | ISO 8601 con zona (`Z` u offset explícito como `-05:00`). Sin zona → `422 fecha_sin_zona_horaria`. `tiempo_captura` más de 10 min en el futuro → `422` con `type: "tiempo_captura_futuro"`. Las cámaras fijas usan la hora del servidor. |
+| `peso_actual_kg` | Tras insertar o borrar, peso del registro con mayor `tiempo` entre los que tienen `id_pesaje_bascula IS NULL`. Si no queda ninguno, `null`. |
 
-**`POST /pesajes/vision` (multipart) — campos añadidos en la Ola 2:** `id_local`, `tiempo_captura`, `fuente_captura` (`web_upload` | `movil_n1`; por omisión según `modo_movil`), `inclinacion_deg` [0, 90], `id_pesaje_bascula` (pesaje `manual`/`bascula_digital` del mismo animal, si no `422` `pesaje_bascula_invalido`) y `metadatos_captura` (objeto JSON plano ≤ 4 KB, si no `422` `metadatos_captura_invalidos`).
+**`POST /pesajes/vision` (multipart) — campos de trazabilidad:** `id_local`, `tiempo_captura`, `fuente_captura` (`web_upload` | `movil_n1`; por omisión según `modo_movil`), `inclinacion_deg` [0, 90], `id_pesaje_bascula` (pesaje `manual`/`bascula_digital` del mismo animal, si no `422` `pesaje_bascula_invalido`) y `metadatos_captura` (objeto JSON plano ≤ 4 KB, si no `422` `metadatos_captura_invalidos`).
+
+En `/vision`, una solicitud de persistencia con `id_local` busca primero el
+pesaje existente y devuelve `reintento: true` o `404 pesaje_anulado`. Una foto
+nueva con `persistir=false` puede estimarse como vista previa, sujeta a las
+reglas de visión. Guardar una estimación nueva exige que esté habilitado el
+canal declarado. Con `modo_movil=true` también se exige la flag móvil.
 
 **`PesajeVisionResponse` — campos añadidos:** `fuente_captura`, `escala_medida` (escala medida con ArUco en la captura o calibración ArUco de la cámara fija), `motivo_rechazo` (siempre `null` en una respuesta `200`: los rechazos de visión son `422`, ver 4.1.2), `incertidumbre_kg` (`null` hasta E4), `version_modelo`, `reintento` y, desde la Ola 3, `metodo_calibracion` (obligatorio) y `advertencia`. `peso_actual_kg` es el peso vigente del animal tras guardar.
 
 **`/capturar-en-vivo` y `/camara-rtsp` (JSON):** `id_cerdo` obligatorio; `corral_id` e `id_local` opcionales. `/camara-rtsp` ya no acepta `rtsp_url`.
 
-**`POST /pesajes/manual`:** `corral_id` y `tiempo` opcionales; `PesajeResponse.reintento` indica si se devolvió un pesaje existente.
+**`POST /pesajes/manual`:** `corral_id` y `tiempo` opcionales. Métodos admitidos: `manual`, `vision_ai` y `bascula_digital`. `PesajeResponse.reintento` indica si se devolvió un pesaje existente.
 
 **`DELETE /pesajes/{id_registro}`:** `peso_actual_kg` puede ser `null`.
+
+**`GET /dashboard/kpis`:** `peso_promedio_granja_kg` y `gmd_promedio_kg`
+devuelven `null` cuando no hay datos para la métrica correspondiente.
 
 **`GET /pesajes/limites`:**
 
 ```json
-{"peso_min_kg": 0.5, "peso_max_kg": 500.0, "margen_futuro_captura_min": 10, "zona_horaria_granja": "America/Bogota"}
+{
+  "peso_min_kg": 0.5,
+  "peso_max_kg": 500.0,
+  "margen_futuro_captura_min": 10,
+  "zona_horaria_granja": "America/Bogota",
+  "web_pesaje_foto_habilitado": false,
+  "movil_pesaje_ia_persistir": false
+}
 ```
 
-**Errores con código estable:** `{"detail": "<texto>", "codigo": "<identificador>"}` ([`errores.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/errores.py)). Códigos: `pesaje_anulado` (404), `animal_inactivo`, `corral_requerido`, `peso_fuera_de_rango`, `pesaje_bascula_invalido`, `fuente_captura_invalida`, `metadatos_captura_invalidos` (422). Los errores de validación de Pydantic conservan el formato estándar de FastAPI (`detail` como lista con `type`), p. ej. `tiempo_captura_futuro`.
+**Errores con código estable:** `{"detail": "<texto>", "codigo": "<identificador>"}` ([`errores.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/errores.py)). Códigos: `pesaje_anulado` (404), `animal_inactivo`, `corral_requerido`, `peso_fuera_de_rango`, `pesaje_bascula_invalido`, `fuente_captura_invalida`, `metadatos_captura_invalidos`, `fecha_sin_zona_horaria` (422). Los errores de validación de Pydantic conservan el formato estándar de FastAPI (`detail` como lista con `type`), p. ej. `tiempo_captura_futuro`.
 
-#### 4.1.2 Rechazos de visión y flags (Ola 3)
+#### 4.1.2 Rechazos de visión y flags
 
 Un solo núcleo de análisis ([`pipeline.analizar_fotograma`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/vision/pipeline.py)) atiende `/vision`, `/capturar-en-vivo`, `/camara-rtsp` y el HUD en vivo. Sigue siempre este orden:
 
-1. Escala: ArUco en la escena → `pixels_per_cm` manual → calibración de la cámara fija con el mismo aspecto (±1 %) → escala de fábrica.
-2. Vista cenital.
+1. Validación de la vista cenital.
+2. Escala a partir del ArUco en la escena o de la calibración de la cámara fija con el mismo aspecto (±1 %). La escala de fábrica se permite con `VISION_REQUIERE_ESCALA_MEDIDA=false`.
 3. YOLO con `conf` 0,45, `imgsz` 640 y sin reintento.
 4. Sujeto: el cerdo más cercano al centro de la imagen.
 5. Validación de la escena.
@@ -779,16 +798,27 @@ Cuando no hay un peso válido, la API responde `422` con `{"detail", "codigo", "
 | `cerdos_en_contacto` | La máscara de otro cerdo queda a ≤ 3 px (dilatación elíptica; con cajas si no hay máscara). |
 | `canal_termico` | Captura en el canal 2 de la Dahua o `DAHUA_RTSP_URL` con `channel=2`. |
 | `marcador_no_detectado` | `marcador_requerido=true` y no se detectó el ArUco. |
-| `escala_no_determinable` | Solo con `VISION_REQUIERE_ESCALA_MEDIDA=true`: ni ArUco en la escena ni calibración aplicable de la cámara fija (incluye el `pixels_per_cm` manual). |
+| `escala_no_determinable` | La escala medida es obligatoria y faltan el ArUco en la escena y una calibración aplicable de la cámara fija. |
+| `pixels_per_cm_retirado` | Una petición nueva envía el override eliminado en `/vision`, `/capturar-en-vivo`, `/camara-rtsp`, `/stream/config` o `/stream/live`. |
+| `persistencia_ia_deshabilitada` | Una foto nueva pide persistencia en `/vision` y su canal está deshabilitado. |
 
 | Flag / ajuste | Valor | Efecto |
 | :--- | :--- | :--- |
-| `VISION_REQUIERE_ESCALA_MEDIDA` | `false` | Ver `escala_no_determinable`. Se enciende en la Ola 5. |
+| `VISION_REQUIERE_ESCALA_MEDIDA` | `true` | Exige escala medida en las nuevas inferencias. |
+| `WEB_PESAJE_FOTO_HABILITADO` | `false` | Habilita el guardado de fotos `web_upload` en `/vision`. |
+| `MOVIL_PESAJE_IA_PERSISTIR` | `false` | Habilita el guardado en `/vision` de fotos `movil_n1` o con `modo_movil=true`. |
+| `ZONA_HORARIA_GRANJA` | `America/Bogota` | Zona IANA publicada en `/pesajes/limites`. |
 | `VISION_XGBOOST_HABILITADO` | `false` | Con `false` no se carga el XGBoost sintético. `/health` → `xgboost_estado: "desactivado"`; la respuesta lleva `advertencia` ("no calibrada contra báscula"). |
 | `CAMARA_FIJA_ID` | `dahua_principal` | Única dueña de `calibracion_camara.json` (`camara_id`, resolución, operador, origen). Las fotos subidas nunca usan esa calibración. Un JSON heredado sin `camara_id` pertenece a esta cámara. |
 | Umbrales (constantes de código) | 6 px, 30 %, 3 px, ±1 %, `conf` 0,45, `imgsz` 640 | `MARGEN_BORDE_PX`, `UMBRAL_SEGUNDO_CERDO`, `DILATACION_CONTACTO_PX`, `TOLERANCIA_ASPECTO_CALIBRACION`, `CONF_INFERENCIA`, `IMGSZ_INFERENCIA`. |
 
 Una captura nunca reconfigura el stream en vivo: si el canal o subtipo pedido no es el activo, se abre una conexión RTSP puntual.
+
+La Ola 5 elimina la escala adaptativa móvil. Los Compose de desarrollo y
+producción pasan las tres flags de persistencia y escala, además de la zona de
+la granja, al servicio `api`. El despliegue exige actualizar Web y APK para los
+tres usuarios, drenar las colas v1, recalibrar el stream principal de la Dahua
+a 1920×1080 y tomar un respaldo para poder volver al enum anterior.
 
 Los pesajes `vision_ai` anteriores a la Ola 3 no son comparables con los nuevos. El procedimiento de recalibración y despliegue está en [`deploy/OPERACION.md`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/deploy/OPERACION.md).
 
