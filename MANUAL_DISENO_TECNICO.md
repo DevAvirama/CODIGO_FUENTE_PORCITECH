@@ -92,7 +92,7 @@ flowchart TD
 | Dimensión | Lo que el Sistema HACE (In Scope) | Lo que el Sistema NO HACE (Out of Scope) |
 | :--- | :--- | :--- |
 | **Identificación** | Trazabilidad individual por arete visual y código QR único normalizado (compatible con URLs completas). | No soporta chips subcutáneos RFID/NFC activos (dependientes de hardware propietario). |
-| **Pesaje IA** | Estimación biométrica híbrida (**YOLOv8n-seg + XGBoost 12 rasgos + fallback Huxley**) con calibración **ArUco**, corrección **EXIF** móvil, soporte **cualquier ángulo** (`cenital`, `oblicuo`, `lateral`) y báscula manual. | No realiza pesaje de cerdos en hacinamiento extremo donde la silueta individual esté ocluida en más del 60%. |
+| **Pesaje IA** | Estimación biométrica (**YOLOv8n-seg + ecuación alométrica de Huxley**, no calibrada contra báscula; XGBoost desactivado desde la Ola 3) con escala **ArUco**, corrección **EXIF** móvil, **solo vista cenital** y báscula manual. | No estima peso con vistas `lateral`/`oblicuo`, con más de un cerdo relevante en la escena, con cerdos en contacto, con el cerdo cortado por el borde ni con el canal térmico (ver 4.1.2). |
 | **Nutrición y FCR** | Registro de raciones, planes alimentarios por etapa/corral, conversión automática bulto/kg, descuento **FEFO** y cálculo de **Conversión Alimenticia (FCR)** frente a Porkcolombia. | No dosifica tolvas mecánicas automáticamente mediante autómatas programables (PLC). |
 | **Reproducción** | Control de servicios, cálculo automático de fecha de parto (Ley 114 días), partos y destetes. | No realiza análisis genómico computacional ni selección artificial molecular de semen. |
 | **Sanidad y Bioseguridad** | Tratamientos por animal o corral, control de lote biológico ICA, tiempos de retiro, bloqueo automático de lotes vencidos, checklists diarios y auditoría de **Vacíos Sanitarios (Todo Adentro / Todo Afuera)**. | No diagnostica patologías clínicas de forma presuntiva sin criterio del médico veterinario. |
@@ -618,6 +618,12 @@ YOLO_WEIGHTS_PATH=weights/best.pt
 XGBOOST_WEIGHTS_PATH=weights/modelo_peso_xgboost.json
 CAMERA_CALIBRATION_PATH=weights/calibracion_camara.json
 ARUCO_MARKER_SIZE_CM=10.0
+# Ola 3 · V3: cámara fija dueña de la calibración guardada (las fotos subidas nunca la usan).
+CAMARA_FIJA_ID=dahua_principal
+# Ola 3 · V2: true = sin ArUco ni calibración aplicable no hay peso (escala_no_determinable). Ola 5.
+VISION_REQUIERE_ESCALA_MEDIDA=false
+# Ola 3 · V7: XGBoost entrenado con datos sintéticos; apagado (el peso sale de Huxley).
+VISION_XGBOOST_HABILITADO=false
 # Ola 2 · D5: zona IANA con que se interpretan las fechas de pesaje sin zona horaria.
 ZONA_HORARIA_GRANJA=America/Bogota
 
@@ -693,13 +699,13 @@ flutter build apk --release --dart-define=API_BASE_URL=http://<IP_SERVIDOR>:8000
 | **Corrales** | `POST / PUT` | `/api/v1/corrales/{corral_id}/ciclos` | `vet`, `admin` | Registro y cierre/verificación de desinfección de ciclos sanitarios. |
 | **Animales** | `GET / POST / PUT / DELETE` | `/api/v1/animales` | Todos / Operación | Catálogo, genealogía y bloqueo de cupo con `FOR UPDATE`. |
 | **Animales** | `GET` | `/api/v1/animales/qr/{codigo_qr:path}`| Público / Todos | Búsqueda insensible a mayúsculas con normalización automática de URLs QR. |
-| **Pesajes** | `GET` | `/api/v1/pesajes/calibracion` | Todos | Estado de calibración ArUco y disponibilidad de modelos YOLO y XGBoost. |
-| **Pesajes** | `POST` | `/api/v1/pesajes/calibrar-aruco` | `operario`, `vet`, `admin` | Detecta marcador ArUco en foto y persiste `calibracion_camara.json`. |
+| **Pesajes** | `GET` | `/api/v1/pesajes/calibracion` | Todos | Estado de la calibración ArUco de la cámara fija (`camara_id`, resolución, operador, origen) y de los modelos (`xgboost_activo`). |
+| **Pesajes** | `POST` | `/api/v1/pesajes/calibrar-aruco` | `admin` | Calibra la cámara fija `camara_id` con un marcador ArUco; `desde_camara=true` toma el fotograma del stream principal óptico (recomendado). Una foto subida con otro aspecto → `422` `calibracion_aspecto_incompatible`. |
 | **Pesajes** | `GET` | `/api/v1/pesajes/limites` | Todos | Rango de peso aceptado y reglas de fecha del servidor (Ola 2 · D7). |
-| **Pesajes** | `POST` | `/api/v1/pesajes/vision` | `operario`, `vet`, `admin` | Inferencia multivista (`angulo_vista`, `modo_movil`, EXIF) con XGBoost/Huxley; con `persistir` e `id_cerdo` guarda el pesaje `vision_ai` (idempotente por `id_local`). |
+| **Pesajes** | `POST` | `/api/v1/pesajes/vision` | `operario`, `vet`, `admin` | Inferencia de una foto cenital (`angulo_vista` `lateral`/`oblicuo` → `422`; `modo_movil`, EXIF, `marcador_requerido`) con Huxley; con `persistir` e `id_cerdo` guarda el pesaje `vision_ai` (idempotente por `id_local`). |
 | **Pesajes** | `GET` | `/api/v1/pesajes/stream/live` | Todos | Stream MJPEG en vivo desde Dahua TPC-BF (Canal 1 Óptico / Canal 2 Térmico). |
 | **Pesajes** | `GET / POST` | `/api/v1/pesajes/stream/status` & `config` | Todos / Operación | Estado, métricas en tiempo real y actualización de configuración RTSP. |
-| **Pesajes** | `POST` | `/api/v1/pesajes/capturar-en-vivo` | `operario`, `vet`, `admin` | Congela fotograma del stream Dahua, infiere peso y guarda en TimescaleDB. |
+| **Pesajes** | `POST` | `/api/v1/pesajes/capturar-en-vivo` | `operario`, `vet`, `admin` | Toma un fotograma de la Dahua (canal 1; el canal 2 térmico → `422` `canal_termico`) sin reconfigurar el stream en vivo, infiere el peso con la misma función que el HUD y lo guarda en TimescaleDB. |
 | **Pesajes** | `POST` | `/api/v1/pesajes/camara-rtsp` | `operario`, `vet`, `admin` | Captura un fotograma de la cámara configurada en el servidor (`DAHUA_RTSP_URL`) e infiere el peso. |
 | **Pesajes** | `POST` | `/api/v1/pesajes/manual` | `operario`, `vet`, `admin` | Registro manual o sincronización idempotente (`id_local`) en Hipertabla. |
 | **Pesajes** | `GET` | `/api/v1/pesajes/animal/{animal_id}` | Todos | Historial de pesajes de un animal (más reciente primero). |
@@ -732,7 +738,7 @@ flutter build apk --release --dart-define=API_BASE_URL=http://<IP_SERVIDOR>:8000
 
 **`POST /pesajes/vision` (multipart) — campos añadidos en la Ola 2:** `id_local`, `tiempo_captura`, `fuente_captura` (`web_upload` | `movil_n1`; por omisión según `modo_movil`), `inclinacion_deg` [0, 90], `id_pesaje_bascula` (pesaje `manual`/`bascula_digital` del mismo animal, si no `422` `pesaje_bascula_invalido`) y `metadatos_captura` (objeto JSON plano ≤ 4 KB, si no `422` `metadatos_captura_invalidos`).
 
-**`PesajeVisionResponse` — campos añadidos:** `fuente_captura`, `escala_medida` (escala medida con ArUco en la captura o calibración ArUco de la cámara fija), `motivo_rechazo` (`null` hasta V2), `incertidumbre_kg` (`null` hasta E4), `version_modelo` y `reintento`. `peso_actual_kg` es el peso vigente del animal tras guardar.
+**`PesajeVisionResponse` — campos añadidos:** `fuente_captura`, `escala_medida` (escala medida con ArUco en la captura o calibración ArUco de la cámara fija), `motivo_rechazo` (siempre `null` en una respuesta `200`: los rechazos de visión son `422`, ver 4.1.2), `incertidumbre_kg` (`null` hasta E4), `version_modelo`, `reintento` y, desde la Ola 3, `metodo_calibracion` (obligatorio) y `advertencia`. `peso_actual_kg` es el peso vigente del animal tras guardar.
 
 **`/capturar-en-vivo` y `/camara-rtsp` (JSON):** `id_cerdo` obligatorio; `corral_id` e `id_local` opcionales. `/camara-rtsp` ya no acepta `rtsp_url`.
 
@@ -747,6 +753,44 @@ flutter build apk --release --dart-define=API_BASE_URL=http://<IP_SERVIDOR>:8000
 ```
 
 **Errores con código estable:** `{"detail": "<texto>", "codigo": "<identificador>"}` ([`errores.py`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/core/errores.py)). Códigos: `pesaje_anulado` (404), `animal_inactivo`, `corral_requerido`, `peso_fuera_de_rango`, `pesaje_bascula_invalido`, `fuente_captura_invalida`, `metadatos_captura_invalidos` (422). Los errores de validación de Pydantic conservan el formato estándar de FastAPI (`detail` como lista con `type`), p. ej. `tiempo_captura_futuro`.
+
+#### 4.1.2 Rechazos de visión y flags (Ola 3)
+
+Un solo núcleo de análisis ([`pipeline.analizar_fotograma`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/app/vision/pipeline.py)) atiende `/vision`, `/capturar-en-vivo`, `/camara-rtsp` y el HUD en vivo. Sigue siempre este orden:
+
+1. Escala: ArUco en la escena → `pixels_per_cm` manual → calibración de la cámara fija con el mismo aspecto (±1 %) → escala de fábrica.
+2. Vista cenital.
+3. YOLO con `conf` 0,45, `imgsz` 640 y sin reintento.
+4. Sujeto: el cerdo más cercano al centro de la imagen.
+5. Validación de la escena.
+6. Peso con Huxley.
+
+El HUD muestra el mismo peso que se guarda; si la captura se rechazaría, muestra el motivo.
+
+Cuando no hay un peso válido, la API responde `422` con `{"detail", "codigo", "motivo_rechazo"}` (`codigo` = `motivo_rechazo`; `detail` es el mensaje para el operario):
+
+| `motivo_rechazo` | Condición |
+| :--- | :--- |
+| `vista_no_cenital` | `angulo_vista` `lateral`/`oblicuo` (y alias) explícito, antes de leer la imagen. `auto`, `superior` o nulo = cenital. Sin factores 0,84/0,72. |
+| `sin_deteccion` | YOLO no detecta ningún cerdo. |
+| `area_insuficiente` | Ninguna silueta alcanza el área mínima. |
+| `cerdo_en_borde` | El cerdo central está a ≤ 6 px del borde. Se valida siempre: `validar_bordes` se acepta pero se ignora. |
+| `multiples_cerdos` | Otro cerdo tiene un área > 30 % de la del cerdo central. |
+| `cerdos_en_contacto` | La máscara de otro cerdo queda a ≤ 3 px (dilatación elíptica; con cajas si no hay máscara). |
+| `canal_termico` | Captura en el canal 2 de la Dahua o `DAHUA_RTSP_URL` con `channel=2`. |
+| `marcador_no_detectado` | `marcador_requerido=true` y no se detectó el ArUco. |
+| `escala_no_determinable` | Solo con `VISION_REQUIERE_ESCALA_MEDIDA=true`: ni ArUco en la escena ni calibración aplicable de la cámara fija (incluye el `pixels_per_cm` manual). |
+
+| Flag / ajuste | Valor | Efecto |
+| :--- | :--- | :--- |
+| `VISION_REQUIERE_ESCALA_MEDIDA` | `false` | Ver `escala_no_determinable`. Se enciende en la Ola 5. |
+| `VISION_XGBOOST_HABILITADO` | `false` | Con `false` no se carga el XGBoost sintético. `/health` → `xgboost_estado: "desactivado"`; la respuesta lleva `advertencia` ("no calibrada contra báscula"). |
+| `CAMARA_FIJA_ID` | `dahua_principal` | Única dueña de `calibracion_camara.json` (`camara_id`, resolución, operador, origen). Las fotos subidas nunca usan esa calibración. Un JSON heredado sin `camara_id` pertenece a esta cámara. |
+| Umbrales (constantes de código) | 6 px, 30 %, 3 px, ±1 %, `conf` 0,45, `imgsz` 640 | `MARGEN_BORDE_PX`, `UMBRAL_SEGUNDO_CERDO`, `DILATACION_CONTACTO_PX`, `TOLERANCIA_ASPECTO_CALIBRACION`, `CONF_INFERENCIA`, `IMGSZ_INFERENCIA`. |
+
+Una captura nunca reconfigura el stream en vivo: si el canal o subtipo pedido no es el activo, se abre una conexión RTSP puntual.
+
+Los pesajes `vision_ai` anteriores a la Ola 3 no son comparables con los nuevos. El procedimiento de recalibración y despliegue está en [`deploy/OPERACION.md`](file:///home/santiago/Documentos/ADSO_SENA_3176243/CODIGO_FUENTE_PORCITECH/porcitech-backend/deploy/OPERACION.md).
 
 ---
 
@@ -794,7 +838,7 @@ sequenceDiagram
 | **`404 Not Found`** | No encontrado | Código QR o recurso inexistente; reintento de un pesaje anulado (`codigo: pesaje_anulado`). |
 | **`409 Conflict`** | Colisión de datos | Arete o código QR duplicado. |
 | **`413 Payload Large`**| Imagen muy grande | Fotografía cargada superior a 15 MB. |
-| **`422 Unprocessable`**| Fallo de validación | Payload Pydantic inválido, imagen donde no se detectó marcador ArUco / ejemplar porcino, o regla de pesaje con `codigo` (`animal_inactivo`, `corral_requerido`, `peso_fuera_de_rango`…; ver 4.1.1). |
+| **`422 Unprocessable`**| Fallo de validación | Payload Pydantic inválido, regla de pesaje con `codigo` (`animal_inactivo`, `corral_requerido`, `peso_fuera_de_rango`…; ver 4.1.1) o rechazo de visión con `motivo_rechazo` (`vista_no_cenital`, `multiples_cerdos`, `cerdo_en_borde`, `canal_termico`…; ver 4.1.2). |
 
 ---
 
@@ -896,6 +940,10 @@ docker exec -i porcitech-db pg_restore -U postgres -d porcitech_db -c /var/lib/p
 #### ADR-005: Regresión Biométrica Híbrida (XGBoost 12 Rasgos + Calibración ArUco + Multivista/EXIF)
 * **Contexto:** La ecuación alométrica única de Huxley tenía desviaciones en animales con distinta conformación torácica y cuando el operario fotografiaba desde ángulos oblicuos o laterales en celular.
 * **Decisión:** Implementar un regresor **XGBoost** alimentado por 12 rasgos (`area_cm2`, `largo_cm`, `ancho_cm`, `ancho_toracico_cm`, `ratio_aspecto` y 7 Momentos Invariantes de Hu), calibración **ArUco** multi-diccionario (`DICT_4X4_100`), corrección de rotación **EXIF**, factores geométricos por ángulo (`cenital`, `oblicuo`, `lateral`) y escala adaptativa móvil, conservando Huxley como fallback seguro.
+* **Revisión (Ola 3, auditoría de visión):**
+  * El XGBoost se entrenó con datos sintéticos generados por la propia fórmula de Huxley, y los factores de vista no estaban validados.
+  * Se desactiva XGBoost (`VISION_XGBOOST_HABILITADO=false`), se eliminan los factores y la autoclasificación (solo vista cenital), se unifica la escala y el análisis de HUD y captura, y se rechazan las escenas ambiguas (4.1.2).
+  * El peso sale de Huxley con la advertencia "no calibrada contra báscula" hasta validar un modelo contra báscula (E4).
 
 #### ADR-006: Idempotencia Atómica Offline-First (`pg_advisory_xact_lock` + Índices Únicos Parciales)
 * **Contexto:** Un patrón simple `SELECT -> INSERT` falla ante dos reintentos simultáneos desde la cola móvil, y la hipertabla `registro_pesos` no permite índices únicos sobre `id_local` sin incluir `tiempo`.
