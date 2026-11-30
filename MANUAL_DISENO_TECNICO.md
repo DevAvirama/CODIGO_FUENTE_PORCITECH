@@ -600,8 +600,8 @@ ARUCO_MARKER_SIZE_CM=10.0
 DAHUA_CAMERA_IP=192.168.1.108
 DAHUA_CAMERA_PORT=554
 DAHUA_CAMERA_USER=admin
-DAHUA_CAMERA_PASSWORD=admin123
-DAHUA_RTSP_URL=rtsp://admin:admin123@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0
+DAHUA_CAMERA_PASSWORD=<contraseña de la cámara; se define solo en el .env del servidor>
+DAHUA_RTSP_URL=rtsp://<usuario>:<contraseña>@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0
 
 # --- 6. CORREO TRANSACCIONAL SMTP Y RECUPERACIÓN DE ACCESO (HU02) ---
 SMTP_HOST=smtp.gmail.com
