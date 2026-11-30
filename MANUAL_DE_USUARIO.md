@@ -57,11 +57,14 @@
 
 Utilice una de las siguientes cuentas según el perfil que desee evaluar:
 
-| Rol | Correo Electrónico | Contraseña | Módulos Habilitados en Web / Móvil |
-| :--- | :--- | :---: | :--- |
-| **Administrador** | `admin@sigep.com` | `admin123` | Acceso total a los 9 módulos web, exportación oficial Excel/PDF, calibración ArUco y gestión de usuarios. |
-| **Médico Veterinario** | `vet@sigep.com` | `vet123` | Inicio, Animales (y Vacíos Sanitarios), Inventario, Reproducción, Vacunación, Alertas/Reportes y Perfil. |
-| **Operario de Galpón** | `operario@sigep.com` | `operario123` | Inicio, Animales, Inventario, Registro de Peso, Alimentación y App Móvil completa de campo. |
+| Rol | Correo Electrónico | Módulos Habilitados en Web / Móvil |
+| :--- | :--- | :--- |
+| **Administrador** | `admin@sigep.com` | Acceso total a los 9 módulos web, exportación oficial Excel/PDF, calibración ArUco y gestión de usuarios. |
+| **Médico Veterinario** | `vet@sigep.com` | Inicio, Animales (y Vacíos Sanitarios), Inventario, Reproducción, Vacunación, Alertas/Reportes y Perfil. |
+| **Operario de Galpón** | `operario@sigep.com` | Inicio, Animales, Inventario, Registro de Peso, Alimentación y App Móvil completa de campo. |
+
+> [!IMPORTANT]
+> Las contraseñas **no se publican en este manual**: las entrega el administrador del sistema a cada usuario. Cambie su contraseña en el primer ingreso desde **Perfil**.
 
 > [!NOTE]
 > Si olvida su contraseña en la plataforma web, puede recuperarla autónomamente haciendo clic en **¿Olvidaste tu contraseña?** en la pantalla de inicio de sesión.
