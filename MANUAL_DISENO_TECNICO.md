@@ -588,7 +588,9 @@ DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/porcitech_db
 
 # --- 3. CORS Y RED LOCAL LAN (RFC 1918) ---
 CORS_ORIGINS=["http://localhost:3000", "http://127.0.0.1:3000"]
-CORS_ORIGIN_REGEX=https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|[a-zA-Z0-9-]+(\.local)?)(:\d+)?
+# Opcional y vacía por defecto (S8): solo orígenes explícitos en CORS_ORIGINS.
+# En producción: ^https://([a-z0-9-]+\.)?porcitech\.me$
+CORS_ORIGIN_REGEX=
 
 # --- 4. MODELOS IA Y CALIBRACIÓN ARUCO ---
 YOLO_WEIGHTS_PATH=weights/best.pt
