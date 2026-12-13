@@ -21,7 +21,7 @@ Este repositorio reúne la orquestación con Docker Compose y la documentación.
 
 ## Despliegue
 
-`docker-compose.yml` es para desarrollo y `docker-compose.prod.yml` para producción. Ambos esperan los repositorios de los módulos en carpetas hermanas y las variables de entorno en un archivo `.env`, que no se versiona.
+`docker-compose.yml` es para desarrollo y `docker-compose.prod.yml` para producción. `docker-compose.yml` construye desde las subcarpetas `porcitech-nextjs`, `porcitech-backend` (el repo `api_porcitech`) y `vision-artificial` (`Vision_Artificial`). Las variables de entorno van en un archivo `.env`, que no se versiona.
 
 ## Demo
 
